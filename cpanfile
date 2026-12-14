@@ -3,6 +3,7 @@
 
 requires "Class::Singleton" => "1.03";
 requires "Cwd" => "3";
+requires "DateTime::TimeZone::Tzfile" => "0.011";
 requires "File::Basename" => "0";
 requires "File::Compare" => "0";
 requires "File::Find" => "0";

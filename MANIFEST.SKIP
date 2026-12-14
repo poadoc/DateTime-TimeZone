@@ -1,0 +1,16 @@
+#!include_default
+^\.github/
+^\.gitattributes$
+^\.gitignore$
+^\.mailmap$
+^\.oxfmtrc\.json$
+^\.stopwords$
+^\.typos\.toml$
+^dist\.ini$
+^git/
+^mise\.toml$
+^precious\.toml$
+^perlcriticrc$
+^perltidyrc$
+^tools/
+^inc/
