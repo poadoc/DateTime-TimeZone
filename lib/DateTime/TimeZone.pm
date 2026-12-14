@@ -15,6 +15,7 @@ use DateTime::TimeZone::Catalog;
 use DateTime::TimeZone::Floating;
 use DateTime::TimeZone::Local;
 use DateTime::TimeZone::OffsetOnly;
+use DateTime::TimeZone::System;
 use DateTime::TimeZone::OlsonDB::Change;
 use DateTime::TimeZone::UTC;
 use Module::Runtime qw( require_module );
@@ -52,7 +53,8 @@ my %SpecialName = map { $_ => 1 }
 
     sub new {
         shift;
-        my %p = $validator->(@_);
+        my %p              = $validator->(@_);
+        my $requested_name = $p{name};
 
         if ( exists $DateTime::TimeZone::Catalog::LINKS{ $p{name} } ) {
             $p{name} = $DateTime::TimeZone::Catalog::LINKS{ $p{name} };
@@ -88,6 +90,19 @@ my %SpecialName = map { $_ => 1 }
                 unless $hours <= 14;
             return DateTime::TimeZone::OffsetOnly->new(
                 offset => "${sign}${hours}:00" );
+        }
+
+        # The rules of the OS tzdata win over the bundled ones, so a tzdata update and a restart are
+        # enough. The file of the requested name is read, because a new tzdata can have a name or a
+        # link that the bundled catalog does not know.
+        # The bundled rules stay when the OS ones are older and the catalog has the zone.
+        my $bundled_rules_win = _bundled_rules_win( $p{name} );
+        if ( !$bundled_rules_win ) {
+            my $system_zone = DateTime::TimeZone::System->find(
+                requested_name => $requested_name,
+                reported_name  => $p{name},
+            );
+            return $system_zone if $system_zone;
         }
 
         my $subclass = $p{name};
@@ -130,22 +145,52 @@ my %SpecialName = map { $_ => 1 }
         }
 
         my $zone = $real_class->instance( name => $p{name}, is_olson => 1 );
-
-        if ( $zone->is_olson() ) {
-            my $object_version
-                = $zone->can('olson_version')
-                ? $zone->olson_version()
-                : 'unknown';
-            my $catalog_version = DateTime::TimeZone::Catalog->OlsonVersion();
-
-            if ( $object_version ne $catalog_version ) {
-                warn
-                    "Loaded $real_class, which is from a different version ($object_version) of the Olson database than this installation of DateTime::TimeZone ($catalog_version).\n";
-            }
-        }
+        _warn_no_system_zone($requested_name) if !$bundled_rules_win;
+        _warn_other_olson_version( $zone, $real_class );
 
         return $zone;
     }
+}
+
+# Whether to keep the bundled rules of a zone although the OS can have a file for it. There is no
+# warning, because the newer rules are the right answer and a warning would come from each process.
+#   input:  'America/Regina' on an OS with tzdata 2024b, where the module has 2026f
+#   output: true
+{
+    my %is_bundled;
+
+    sub _bundled_rules_win {
+        my ($name) = @_;
+
+        return 0
+            if !DateTime::TimeZone::System->is_older_than(
+            DateTime::TimeZone::Catalog->OlsonVersion );
+        %is_bundled = map { $_ => 1 } DateTime::TimeZone->all_names
+            if !%is_bundled;
+
+        return $is_bundled{$name};
+    }
+}
+
+# A separate function keeps the complexity of new() at the limit of perlcritic after the switch to
+# the OS rules added its branch.
+sub _warn_other_olson_version {
+    my ( $zone, $real_class ) = @_;
+
+    if ( $zone->is_olson() ) {
+        my $object_version
+            = $zone->can('olson_version')
+            ? $zone->olson_version()
+            : 'unknown';
+        my $catalog_version = DateTime::TimeZone::Catalog->OlsonVersion();
+
+        if ( $object_version ne $catalog_version ) {
+            warn
+                "Loaded $real_class, which is from a different version ($object_version) of the Olson database than this installation of DateTime::TimeZone ($catalog_version).\n";
+        }
+    }
+
+    return;
 }
 
 {
@@ -438,6 +483,24 @@ sub _span_as_array {
     ];
 }
 
+# The OS has no readable TZif file for a zone name that the bundled catalog knows, so the bundled
+# rules stay. Say it once per name, because a host without tzdata files would silently keep old
+# rules. An unknown name dies before this point, so user input cannot fill the log.
+{
+    my %warned_names;
+
+    sub _warn_no_system_zone {
+        my ($name) = @_;
+
+        return if $warned_names{$name}++;
+        warn
+            "DateTime::TimeZone: no readable OS tzdata file for '$name' in $DateTime::TimeZone::System::ZONEINFO_DIR; "
+            . "the bundled rules are used.\n";
+
+        return;
+    }
+}
+
 sub is_floating {0}
 
 sub is_utc {0}
@@ -481,6 +544,9 @@ sub STORABLE_thaw {
         $obj = $class->new( name => $serialized );
     }
 
+    # A zone frozen with the bundled rules can come back as a zone of the OS rules, so take the
+    # class of the new object too, not only its fields.
+    bless $self, ref $obj;
     %$self = %$obj;
 
     return $self;
@@ -649,6 +715,16 @@ Given a valid time zone name, this method returns a new time zone blessed into
 the appropriate subclass.  Subclasses are named for the given time zone, so
 that the time zone "America/Chicago" is the
 DateTime::TimeZone::America::Chicago class.
+
+When the system has a tzdata file for the name in F</usr/share/zoneinfo>, the
+object is a C<DateTime::TimeZone::System> instead, and its rules come from that
+file. The class with the bundled rules is used in two cases: the system has no
+file for the name, or its tzdata is older than the bundled one. The tzdata
+version of the system is read from the first line of
+F</usr/share/zoneinfo/tzdata.zi>. When it cannot be read, the constructor uses
+the files of the system and issues one warning.
+
+A process reads each tzdata file once, so restart it after a tzdata update.
 
 If the name given is a "link" name in the Olson database, the object created
 may have a different name.  For example, there is a link from the old "EST5EDT"
